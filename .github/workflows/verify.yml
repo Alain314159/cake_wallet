@@ -1,0 +1,30 @@
+name: verify-lote
+on: [push]
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.41.9"
+          channel: stable
+      - name: Setup like upstream linux CI
+        run: |
+          git config --global --add safe.directory '*'
+          ./scripts/patch_git_sources.sh || true
+          CW_DOCKER_REGISTRY=ghcr.io/cake-tech/cake_wallet ./scripts/linux/docker/build.sh --extract || true
+          ls scripts/torch_dart || echo NO-TORCH
+          pushd scripts/linux && source ./app_env.sh cakewallet && ./app_config.sh && popd
+          flutter pub get
+          dart run tool/generate_new_secrets.dart || true
+          ./model_generator.sh -j 8 || true
+          dart run tool/generate_localization.dart
+      - name: i18n lint
+        run: dart tool/i18n_lint.dart || true
+      - name: Analyze changed files
+        run: dart analyze lib/core/address_resolver/unstoppable/unstoppable_address_provider.dart lib/core/address_resolver/address_resolver_utils.dart lib/entities/preferences_key.dart lib/store/settings_store.dart lib/view_model/cake_pay/cake_pay_cards_list_view_model.dart test/entities/parse_address_from_domain_test.dart test/view_model/cake_pay/cake_pay_cards_list_view_model_test.dart
+      - name: Targeted tests
+        run: flutter test test/entities/parse_address_from_domain_test.dart test/view_model/cake_pay/cake_pay_cards_list_view_model_test.dart
