@@ -28,12 +28,13 @@ jobs:
       - name: Analyze (errors only)
         if: always()
         run: |
-          if dart analyze --no-fatal-warnings lib cw_core/lib cw_bitcoin/lib cw_monero/lib cw_wownero/lib test cw_core/test cw_bitcoin/test > /tmp/analyze.log 2>&1; then
-            tail -30 /tmp/analyze.log
-          else
-            tail -100 /tmp/analyze.log
+          dart analyze --no-fatal-warnings lib cw_core/lib cw_bitcoin/lib cw_monero/lib cw_wownero/lib test cw_core/test cw_bitcoin/test > /tmp/analyze.log 2>&1 || true
+          tail -5 /tmp/analyze.log
+          if grep -E '^[[:space:]]*error -' /tmp/analyze.log > /tmp/analyze-errors.log; then
+            cat /tmp/analyze-errors.log
             exit 1
           fi
+          echo "No analyzer errors (infos/warnings ignored)."
       - name: Targeted tests root
         if: always()
         run: |
