@@ -755,10 +755,18 @@ abstract class SettingsStoreBase with Store {
     reaction((_) => totpSecretKey,
         (String totpKey) => secureStorage.write(key: SecureKey.totpSecretKey, value: totpKey));
 
-    reaction(
-        (_) => pinTimeOutDuration,
-        (PinCodeRequiredDuration pinCodeInterval) => secureStorage.write(
-            key: SecureKey.pinTimeOutDuration, value: pinCodeInterval.value.toString()));
+    reaction((_) => pinTimeOutDuration, (PinCodeRequiredDuration pinCodeInterval) {
+      // reload() may put the fail-closed fallback in memory for an unknown
+      // stored value; that fallback must not overwrite the stored value, so
+      // only an explicit later choice is persisted.
+      final fallback = _pinTimeoutFallbackNotToPersist;
+      _pinTimeoutFallbackNotToPersist = null;
+      if (pinCodeInterval == fallback) {
+        return;
+      }
+      unawaited(secureStorage.write(
+          key: SecureKey.pinTimeOutDuration, value: pinCodeInterval.value.toString()));
+    });
 
     reaction(
         (_) => customBitcoinFeeRate,
@@ -834,12 +842,23 @@ abstract class SettingsStoreBase with Store {
 
     this.nodes.observe((change) {
       if (change.newValue != null && change.key != null) {
+        // setCurrentNode already wrote (and awaited) this preference before
+        // assigning the observable; writing it again here would be a second,
+        // unawaited write of the same value.
+        if (_suppressedNodePreferenceWrites
+            .contains(_nodePreferenceWriteKey(change.newValue!, change.key!, isPow: false))) {
+          return;
+        }
         _saveCurrentNode(change.newValue!, change.key!);
       }
     });
 
     this.powNodes.observe((change) {
       if (change.newValue != null && change.key != null) {
+        if (_suppressedNodePreferenceWrites
+            .contains(_nodePreferenceWriteKey(change.newValue!, change.key!, isPow: true))) {
+          return;
+        }
         _saveCurrentPowNode(change.newValue!, change.key!);
       }
     });
@@ -1171,8 +1190,19 @@ abstract class SettingsStoreBase with Store {
   final SecureStorage _secureStorage;
   final SharedPreferences _sharedPreferences;
 
+  /// Set by reload() when [pinTimeOutDuration] is about to become the
+  /// fail-closed fallback for an unknown stored value; the persistence
+  /// reaction consumes it instead of writing the fallback over the stored
+  /// value.
+  PinCodeRequiredDuration? _pinTimeoutFallbackNotToPersist;
+
   ObservableMap<WalletType, Node> nodes;
   ObservableMap<WalletType, Node> powNodes;
+
+  /// Keys of observable node assignments whose preference was already
+  /// written by setCurrentNode, so the map observers above skip their
+  /// duplicate write. Entries live only for the synchronous assignment.
+  final Set<String> _suppressedNodePreferenceWrites = {};
 
   Node getCurrentNode(WalletType walletType, {int? chainId}) {
     if (chainId != null && isEVMCompatibleChain(walletType)) {
@@ -1250,6 +1280,20 @@ abstract class SettingsStoreBase with Store {
 
   Future<void> setShouldShowReceiveWarning(bool value) async =>
       _sharedPreferences.setBool(PreferencesKey.shouldShowReceiveWarning, value);
+
+  bool _boolPref(String key, {required bool fallback}) {
+    final value = _sharedPreferences.get(key);
+    return value is bool ? value : fallback;
+  }
+
+  bool get cakePayDisplayPrepaidCards =>
+      _boolPref(PreferencesKey.cakePayDisplayPrepaidCards, fallback: true);
+  Future<void> setCakePayDisplayPrepaidCards(bool value) =>
+      _sharedPreferences.setBool(PreferencesKey.cakePayDisplayPrepaidCards, value);
+  bool get cakePayDisplayGiftCards =>
+      _boolPref(PreferencesKey.cakePayDisplayGiftCards, fallback: true);
+  Future<void> setCakePayDisplayGiftCards(bool value) =>
+      _sharedPreferences.setBool(PreferencesKey.cakePayDisplayGiftCards, value);
 
   bool isEducationDismissed(String educationId) =>
       _sharedPreferences.getBool(PreferencesKey.educationDismissed(educationId)) ?? false;
@@ -2226,9 +2270,19 @@ abstract class SettingsStoreBase with Store {
       key: SecureKey.pinTimeOutDuration,
     );
 
-    pinTimeOutDuration = timeOutDuration != null
-        ? PinCodeRequiredDuration.deserialize(raw: timeOutDuration)
-        : defaultPinCodeTimeOutDuration;
+    final parsedPinTimeOutDuration = timeOutDuration == null
+        ? null
+        : PinCodeRequiredDuration.tryDeserialize(raw: timeOutDuration);
+    final reloadedPinTimeOutDuration = parsedPinTimeOutDuration ??
+        (timeOutDuration == null
+            ? defaultPinCodeTimeOutDuration
+            : PinCodeRequiredDuration.always);
+    if (timeOutDuration != null &&
+        parsedPinTimeOutDuration == null &&
+        reloadedPinTimeOutDuration != pinTimeOutDuration) {
+      _pinTimeoutFallbackNotToPersist = reloadedPinTimeOutDuration;
+    }
+    pinTimeOutDuration = reloadedPinTimeOutDuration;
 
     allowBiometricalAuthentication = await SecureKey.getBool(
           secureStorage: _secureStorage,
@@ -2302,7 +2356,7 @@ abstract class SettingsStoreBase with Store {
         false;
   }
 
-  Future<void> _saveCurrentNode(Node node, WalletType walletType) async {
+  Future<void> _writeCurrentNodePreference(Node node, WalletType walletType) async {
     switch (walletType) {
       case WalletType.bitcoin:
         await _sharedPreferences.setInt(PreferencesKey.currentBitcoinElectrumSererIdKey, node.id);
@@ -2325,7 +2379,6 @@ abstract class SettingsStoreBase with Store {
         final chainId = evm!.getChainIdByWalletType(node.type);
         final preferenceKey = _getEVMNodePreferenceKey(chainId);
         await _sharedPreferences.setInt(preferenceKey, node.id);
-        nodes[node.type] = node;
         break;
       case WalletType.bitcoinCash:
         await _sharedPreferences.setInt(PreferencesKey.currentBitcoinCashNodeIdKey, node.id);
@@ -2359,11 +2412,35 @@ abstract class SettingsStoreBase with Store {
       case WalletType.banano:
         throw UnimplementedError();
     }
-
-    nodes[walletType] = node;
   }
 
-  Future<void> _saveCurrentPowNode(Node node, WalletType walletType) async {
+  String _nodePreferenceWriteKey(Node node, WalletType walletType, {required bool isPow}) =>
+      '$isPow:${walletType.index}:${node.id}';
+
+  /// Assigns the observable current node without the map observer writing
+  /// the preference again; the caller must have written it already.
+  void _assignCurrentNode(Node node, WalletType walletType, {required bool isPow}) {
+    final key = _nodePreferenceWriteKey(node, walletType, isPow: isPow);
+    _suppressedNodePreferenceWrites.add(key);
+    try {
+      if (isPow) {
+        powNodes[walletType] = node;
+      } else {
+        nodes[walletType] = node;
+      }
+    } finally {
+      _suppressedNodePreferenceWrites.remove(key);
+    }
+  }
+
+  Future<void> _saveCurrentNode(Node node, WalletType walletType) async {
+    // Only called from the nodes observer, which runs after the observable
+    // was already assigned; re-assigning here would be a no-op at best and
+    // would revert a newer selection made while the write was in flight.
+    await _writeCurrentNodePreference(node, walletType);
+  }
+
+  Future<void> _writeCurrentPowNodePreference(Node node, WalletType walletType) async {
     switch (walletType) {
       case WalletType.nano:
         await _sharedPreferences.setInt(PreferencesKey.currentNanoPowNodeIdKey, node.id);
@@ -2371,8 +2448,24 @@ abstract class SettingsStoreBase with Store {
       default:
         break;
     }
+  }
 
-    powNodes[walletType] = node;
+  Future<void> _saveCurrentPowNode(Node node, WalletType walletType) async {
+    await _writeCurrentPowNodePreference(node, walletType);
+  }
+
+  /// Selects [node] as the current node for [walletType] (or its
+  /// proof-of-work node when [isPow]). The preference is written and awaited
+  /// before the observable map is updated, so listeners that reconnect on
+  /// change only run once the selection is persisted; if the write fails,
+  /// the in-memory selection is left untouched and the error propagates.
+  Future<void> setCurrentNode(Node node, WalletType walletType, {bool isPow = false}) async {
+    if (isPow) {
+      await _writeCurrentPowNodePreference(node, walletType);
+    } else {
+      await _writeCurrentNodePreference(node, walletType);
+    }
+    _assignCurrentNode(node, walletType, isPow: isPow);
   }
 
   @action

@@ -12,6 +12,7 @@ import "package:cake_wallet/core/execution_state.dart";
 import "package:cake_wallet/core/open_crypto_pay/open_cryptopay_service.dart";
 import "package:cake_wallet/entities/contact_record.dart";
 import "package:cake_wallet/entities/priority_for_wallet_type.dart";
+import "package:cake_wallet/entities/transaction_priority_localization.dart";
 import "package:cake_wallet/evm/evm.dart";
 import "package:cake_wallet/generated/i18n.dart";
 import "package:cake_wallet/main.dart";
@@ -1207,7 +1208,13 @@ class _NewSendPageState extends State<NewSendPage> {
     final parsed = PaymentRequest.fromString(pasted);
     final parsedAmount = parsed.amount == "0" ? "" : parsed.amount;
     final merged = parsed.copyWith(
-      amount: parsedAmount.isNotEmpty ? parsedAmount : _typedCryptoAmount(),
+      // A pasted URI whose amount was rejected must not inherit the typed
+      // amount; only an amount-less paste keeps it.
+      amount: parsed.amountRejected
+          ? ""
+          : parsedAmount.isNotEmpty
+              ? parsedAmount
+              : _typedCryptoAmount(),
       note: parsed.note.isNotEmpty ? parsed.note : _memoControllers[_selectedOutput].text,
     );
 
@@ -1293,6 +1300,11 @@ class _NewSendPageState extends State<NewSendPage> {
     }
   }
 
+  void _clearAmount() {
+    widget.sendViewModel.outputs[_selectedOutput].setCryptoAmount("");
+    _amountControllers[_selectedOutput].clear();
+  }
+
   void _applyPaymentRequest(PaymentRequest paymentRequest, {String? amountOverride}) {
     if (widget.sendViewModel.usePayjoin) {
       widget.sendViewModel.setPayjoinUri(paymentRequest.pjUri);
@@ -1308,7 +1320,14 @@ class _NewSendPageState extends State<NewSendPage> {
         );
       } catch (e) {
         printV('applyPaymentRequest: failed to parse amount "$amountToApply": $e');
+        _clearAmount();
       }
+    } else if (paymentRequest.amountRejected) {
+      // The scanned URI carried an amount that was rejected (e.g. a
+      // sub-wei ERC-681 value): clear any previously typed amount instead
+      // of pairing it with the new address. A request that simply has no
+      // amount leaves the typed amount alone.
+      _clearAmount();
     }
     // _memoControllers[_selectedOutput].text = paymentRequest.note;
 
@@ -1408,7 +1427,7 @@ class _NewSendPageState extends State<NewSendPage> {
                       items: items
                           .map(
                             (item) => PickerItem<TransactionPriority>(
-                              title: item.title,
+                              title: localizedTransactionPriorityTitle(S.of(context), item),
                               subtitle: item.description,
                               hint: item.hint,
                               value: item,
