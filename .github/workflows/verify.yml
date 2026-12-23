@@ -24,10 +24,16 @@ jobs:
           dart run tool/generate_localization.dart
       - name: i18n lint
         if: always()
-        run: dart tool/i18n_lint.dart || true
+        run: dart tool/i18n_lint.dart
       - name: Analyze (errors only)
         if: always()
-        run: dart analyze --no-fatal-infos --no-fatal-warnings lib cw_core/lib cw_bitcoin/lib cw_monero/lib cw_wownero/lib test cw_core/test cw_bitcoin/test 2>&1 | tail -30
+        run: |
+          if dart analyze --no-fatal-warnings lib cw_core/lib cw_bitcoin/lib cw_monero/lib cw_wownero/lib test cw_core/test cw_bitcoin/test > /tmp/analyze.log 2>&1; then
+            tail -30 /tmp/analyze.log
+          else
+            tail -100 /tmp/analyze.log
+            exit 1
+          fi
       - name: Targeted tests root
         if: always()
         run: |
