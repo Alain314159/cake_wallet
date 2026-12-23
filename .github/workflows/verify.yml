@@ -1,0 +1,50 @@
+name: verify-all
+on: [push]
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.41.9"
+          channel: stable
+      - name: Setup like upstream linux CI
+        run: |
+          git config --global --add safe.directory '*'
+          ./scripts/patch_git_sources.sh || true
+          CW_DOCKER_REGISTRY=ghcr.io/cake-tech/cake_wallet ./scripts/linux/docker/build.sh --extract || true
+          ls scripts/torch_dart || echo NO-TORCH
+          pushd scripts/linux && source ./app_env.sh cakewallet && ./app_config.sh && popd
+          flutter pub get
+          dart run tool/generate_new_secrets.dart || true
+          ./model_generator.sh -j 8
+          dart run tool/generate_localization.dart
+      - name: i18n lint
+        if: always()
+        run: dart tool/i18n_lint.dart || true
+      - name: Analyze (errors only)
+        if: always()
+        run: dart analyze --no-fatal-infos --no-fatal-warnings lib cw_core/lib cw_bitcoin/lib cw_monero/lib cw_wownero/lib test cw_core/test cw_bitcoin/test 2>&1 | tail -30
+      - name: Targeted tests root
+        if: always()
+        run: |
+          flutter test \
+            test/entities/parse_address_from_domain_test.dart \
+            test/view_model/cake_pay/cake_pay_cards_list_view_model_test.dart \
+            test/entities/transaction_priority_localization_test.dart \
+            test/utils/payment_request_test.dart \
+            test/src/screens/restore/wallet_restore_from_seed_form_test.dart \
+            test/store/dashboard/fiat_conversion_store_test.dart \
+            test/view_model/node_list_reset_test.dart \
+            test/core/background_sync_runner_test.dart \
+            test/core/auth_require_pin_test.dart \
+            test/src/screens/root/root_resume_race_test.dart
+      - name: Targeted tests cw_core
+        if: always()
+        run: cd cw_core && flutter test test/payment_uris_test.dart test/node_reset_merge_test.dart test/node_reset_scope_sqlite_test.dart
+      - name: Targeted tests cw_bitcoin
+        if: always()
+        run: cd cw_bitcoin && flutter test test/pending_bitcoin_transaction_test.dart
