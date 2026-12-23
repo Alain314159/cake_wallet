@@ -30,11 +30,16 @@ jobs:
         run: |
           dart analyze --no-fatal-warnings lib cw_core/lib cw_bitcoin/lib cw_monero/lib cw_wownero/lib test cw_core/test cw_bitcoin/test > /tmp/analyze.log 2>&1 || true
           tail -5 /tmp/analyze.log
-          if grep -E '^[[:space:]]*error -' /tmp/analyze.log > /tmp/analyze-errors.log; then
-            cat /tmp/analyze-errors.log
+          grep -E '^[[:space:]]*error -' /tmp/analyze.log > /tmp/analyze-errors.log || true
+          # The cakewallet flavor config excludes the decred/zano/zcash
+          # packages, so their stub files always report undefined classes.
+          grep -vE 'error - lib/(decred/cw_decred|zano/cw_zano|zcash/cw_zcash)\.dart:' /tmp/analyze-errors.log > /tmp/analyze-errors-filtered.log || true
+          echo "Analyzer errors: $(wc -l < /tmp/analyze-errors.log) total, $(wc -l < /tmp/analyze-errors-filtered.log) outside flavor-excluded stubs."
+          if [ -s /tmp/analyze-errors-filtered.log ]; then
+            cat /tmp/analyze-errors-filtered.log
             exit 1
           fi
-          echo "No analyzer errors (infos/warnings ignored)."
+          echo "No analyzer errors outside flavor-excluded stubs (infos/warnings ignored)."
       - name: Targeted tests root
         if: always()
         run: |
